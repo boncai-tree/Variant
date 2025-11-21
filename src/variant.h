@@ -224,6 +224,8 @@ struct Storage;
 
 template <typename First, typename... Rest>
 struct Storage<First, Rest...> {
+  using StoredType = std::remove_const_t<First>;
+
   constexpr Storage() {}
 
   constexpr Storage(const Storage& other, std::size_t index)
@@ -278,7 +280,7 @@ struct Storage<First, Rest...> {
 
   constexpr void destroy(std::size_t index) {
     if (index == 0) {
-      first.~First();
+      first.~StoredType();
     } else {
       rest.destroy(index - 1);
     }
@@ -318,21 +320,21 @@ struct Storage<First, Rest...> {
   }
 
   union {
-    First first;
+    StoredType first;
     Storage<Rest...> rest;
   };
 };
 
 template <>
 struct Storage<> {
-  constexpr void copy(std::size_t index, const Storage& other) {}
+  constexpr void copy(std::size_t /*index*/, const Storage& /*other*/) {}
 
-  constexpr void move(std::size_t index, const Storage& other) {}
+  constexpr void move(std::size_t /*index*/, const Storage& /*other*/) {}
 
-  constexpr void destroy(std::size_t index) {}
+  constexpr void destroy(std::size_t /*index*/) {}
 
   template <std::size_t index, typename... Args>
-  constexpr void construct_at_by_index(Args&&... args) {}
+  constexpr void construct_at_by_index(Args&&... /*args*/) {}
 
   template <std::size_t index, typename... Args>
   constexpr Storage(InPlaceIndex<index> /*unused*/, Args&&...) {}
@@ -626,8 +628,8 @@ public:
   constexpr Variant(U&& value) noexcept(noexcept(std::is_nothrow_constructible_v<std::remove_cvref_t<U>, U&&>))
     requires (sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<U>, Variant> &&
               (detail::count_entry<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>> == 1))
-      : storage()
-      , index_(detail::index_of_unique<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>>) {
+      : index_(detail::index_of_unique<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>>)
+      , storage() {
     storage.template construct_at_by_index<
         detail::index_of_unique<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>>>(std::forward<U>(value));
   }
@@ -639,8 +641,8 @@ public:
     requires (sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<U>, Variant> &&
               !(detail::count_entry<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>> == 1) &&
               detail::converting_constructor_chosen<U &&, Variant>::value)
-      : storage()
-      , index_(detail::index_of_unique<typename detail::converting_constructor_chosen<U&&, Variant>::type, Variant>) {
+      : index_(detail::index_of_unique<typename detail::converting_constructor_chosen<U&&, Variant>::type, Variant>)
+      , storage() {
     storage.template construct_at_by_index<
         detail::index_of_unique<typename detail::converting_constructor_chosen<U&&, Variant>::type, Variant>>(
         std::forward<U>(value)
