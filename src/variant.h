@@ -341,6 +341,24 @@ struct Storage<> {
 
   constexpr Storage() = default;
 };
+
+template <std::size_t index, typename Res>
+constexpr Res get_if_impl(auto* variant) {
+  if (variant != nullptr && variant->index() == index) {
+    return std::addressof(get<index>(*variant));
+  } else {
+    return nullptr;
+  }
+}
+
+template <typename Res, std::size_t index>
+constexpr Res get_impl(auto&& variant) {
+  if (index != variant.index()) {
+    throw BadVariantAccess();
+  }
+  return static_cast<Res>(storage_methods::get_by_index<index>(variant.storage));
+}
+
 } // namespace detail
 
 template <typename VariantType>
@@ -411,7 +429,7 @@ constexpr Res visit(Visitor&& vis, Variants&&... vars) {
   if ((vars.valueless_by_exception() || ...)) {
     throw ct::BadVariantAccess();
   }
-  constexpr auto table = make_visit_table<Res, Visitor&&, Variants&&...>();
+  static constexpr auto table = make_visit_table<Res, Visitor&&, Variants&&...>();
   std::size_t index = 0;
   std::size_t multiplier = 1;
   std::size_t sizes[] = {variant_size<Variants>...};
@@ -434,70 +452,44 @@ constexpr bool holds_alternative(const Variant<Ts_...>& variant) noexcept {
   return variant.index() == detail::index_of_unique<T, Variant<Ts_...>>;
 }
 
-template <typename Res, typename... Ts>
-constexpr const Res& get(const Variant<Ts...>& variant) {
-  if (!holds_alternative<Res>(variant)) {
-    throw BadVariantAccess();
-  }
-  return detail::storage_methods::get_by_type<Res>(variant.storage);
-}
-
-template <typename Res, typename... Ts>
-constexpr Res& get(Variant<Ts...>& variant) {
-  if (!holds_alternative<Res>(variant)) {
-    throw BadVariantAccess();
-  }
-  return detail::storage_methods::get_by_type<Res>(variant.storage);
-}
-
-template <typename Res, typename... Ts>
-constexpr const Res&& get(const Variant<Ts...>&& variant) {
-  if (!holds_alternative<Res>(variant)) {
-    throw BadVariantAccess();
-  }
-  return static_cast<const Res&&>(detail::storage_methods::get_by_type<Res>(variant.storage));
-}
-
-template <typename Res, typename... Ts>
-constexpr Res&& get(Variant<Ts...>&& variant) {
-  if (!holds_alternative<Res>(variant)) {
-    throw BadVariantAccess();
-  }
-  return std::move(detail::storage_methods::get_by_type<Res>(variant.storage));
-}
-
 template <std::size_t index, typename... Ts>
 constexpr const variant_alternative<index, Variant<Ts...>>& get(const Variant<Ts...>& variant) {
-  if (index != variant.index()) {
-    throw BadVariantAccess();
-  }
-  return detail::storage_methods::get_by_index<index>(variant.storage);
+  return detail::get_impl<const variant_alternative<index, Variant<Ts...>>&, index>(variant);
 }
 
 template <std::size_t index, typename... Ts>
 constexpr variant_alternative<index, Variant<Ts...>>& get(Variant<Ts...>& variant) {
-  if (index != variant.index()) {
-    throw BadVariantAccess();
-  }
-  return detail::storage_methods::get_by_index<index>(variant.storage);
+  return detail::get_impl<variant_alternative<index, Variant<Ts...>>&, index>(variant);
 }
 
 template <std::size_t index, typename... Ts>
 constexpr const variant_alternative<index, Variant<Ts...>>&& get(const Variant<Ts...>&& variant) {
-  if (index != variant.index()) {
-    throw BadVariantAccess();
-  }
-  return static_cast<const variant_alternative<index, Variant<Ts...>>&&>(
-      detail::storage_methods::get_by_index<index>(variant.storage)
-  );
+  return detail::get_impl<const variant_alternative<index, Variant<Ts...>>&&, index>(variant);
 }
 
 template <std::size_t index, typename... Ts>
 constexpr variant_alternative<index, Variant<Ts...>>&& get(Variant<Ts...>&& variant) {
-  if (index != variant.index()) {
-    throw BadVariantAccess();
-  }
-  return std::move(detail::storage_methods::get_by_index<index>(variant.storage));
+  return detail::get_impl<variant_alternative<index, Variant<Ts...>>&&, index>(variant);
+}
+
+template <typename Res, typename... Ts>
+constexpr const Res& get(const Variant<Ts...>& variant) {
+  return get<detail::index_of_unique<Res, Variant<Ts...>>>(variant);
+}
+
+template <typename Res, typename... Ts>
+constexpr Res& get(Variant<Ts...>& variant) {
+  return get<detail::index_of_unique<Res, Variant<Ts...>>>(variant);
+}
+
+template <typename Res, typename... Ts>
+constexpr const Res&& get(const Variant<Ts...>&& variant) {
+  return get<detail::index_of_unique<Res, Variant<Ts...>>>(static_cast<const Variant<Ts...>&&>(variant));
+}
+
+template <typename Res, typename... Ts>
+constexpr Res&& get(Variant<Ts...>&& variant) {
+  return get<detail::index_of_unique<Res, Variant<Ts...>>>(std::move(variant));
 }
 
 template <typename... Ts>
@@ -799,7 +791,7 @@ public:
     if (!valueless_by_exception()) {
       storage.destroy(index());
     }
-    index_ = -1;
+    index_ = variant_npos;
   }
 
   std::size_t index_;
@@ -813,38 +805,22 @@ constexpr void swap(Variant<Ts...>& lhs, Variant<Ts...>& rhs) noexcept(noexcept(
 
 template <std::size_t index, typename... Ts>
 constexpr const variant_alternative<index, Variant<Ts...>>* get_if(const Variant<Ts...>* variant) noexcept {
-  if (variant != nullptr && variant->index() == index) {
-    return std::addressof(get<index>(*variant));
-  } else {
-    return nullptr;
-  }
+  return detail::get_if_impl<index, const variant_alternative<index, Variant<Ts...>>*>(variant);
 }
 
 template <std::size_t index, typename... Ts>
 constexpr variant_alternative<index, Variant<Ts...>>* get_if(Variant<Ts...>* variant) noexcept {
-  if (variant != nullptr && variant->index() == index) {
-    return std::addressof(get<index>(*variant));
-  } else {
-    return nullptr;
-  }
+  return detail::get_if_impl<index, variant_alternative<index, Variant<Ts...>>*>(variant);
 }
 
 template <typename T, typename... Ts>
 constexpr const T* get_if(const Variant<Ts...>* variant) noexcept {
-  if (variant != nullptr && holds_alternative<T>(*variant)) {
-    return std::addressof(get<T>(*variant));
-  } else {
-    return nullptr;
-  }
+  return get_if<detail::index_of_unique<T, Variant<Ts...>>>(variant);
 }
 
 template <typename T, typename... Ts>
 constexpr T* get_if(Variant<Ts...>* variant) noexcept {
-  if (variant != nullptr && holds_alternative<T>(*variant)) {
-    return std::addressof(get<T>(*variant));
-  } else {
-    return nullptr;
-  }
+  return get_if<detail::index_of_unique<T, Variant<Ts...>>>(variant);
 }
 
 template <typename... Ts>
