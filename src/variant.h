@@ -474,24 +474,25 @@ public:
          detail::someone_is_not<std::is_trivially_copy_assignable, Ts...>)
     )
   {
-    if (this != &other) {
-      if (index() == other.index()) {
-        auto vis = []<typename T1, typename T2>(T1& lhs, T2 const& rhs) {
-          if constexpr (std::is_same_v<T1, T2>) {
-            lhs = rhs;
-          }
-        };
-        ct::visit(vis, *this, other);
-      } else {
-        auto vis = [this, &other]<typename T>(const T& obj) {
-          if constexpr (std::is_nothrow_copy_constructible_v<T> || !std::is_nothrow_move_constructible_v<T>) {
-            (*this).template emplace<T>(obj);
-          } else {
-            *this = Variant(other);
-          }
-        };
-        ct::visit(vis, other);
-      }
+    if (this == &other) {
+      return *this;
+    }
+    if (index() == other.index()) {
+      auto vis = []<typename T1, typename T2>(T1& lhs, T2 const& rhs) {
+        if constexpr (std::is_same_v<T1, T2>) {
+          lhs = rhs;
+        }
+      };
+      ct::visit(vis, *this, other);
+    } else {
+      auto vis = [this, &other]<typename T>(const T& obj) {
+        if constexpr (std::is_nothrow_copy_constructible_v<T> || !std::is_nothrow_move_constructible_v<T>) {
+          (*this).template emplace<T>(obj);
+        } else {
+          *this = Variant(other);
+        }
+      };
+      ct::visit(vis, other);
     }
     return *this;
   }
@@ -529,18 +530,19 @@ public:
          detail::someone_is_not<std::is_trivially_move_assignable, Ts...>)
     )
   {
-    if (this != &other) {
-      if (index() == other.index()) {
-        auto vis = []<typename T1, typename T2>(T1& lhs, T2& rhs) {
-          if constexpr (std::is_same_v<T1, T2>) {
-            lhs = std::move(rhs);
-          }
-        };
-        ct::visit(vis, *this, other);
-      } else {
-        reset();
-        move_data_from(std::move(other));
-      }
+    if (this == &other) {
+      return *this;
+    }
+    if (index() == other.index()) {
+      auto vis = []<typename T1, typename T2>(T1& lhs, T2& rhs) {
+        if constexpr (std::is_same_v<T1, T2>) {
+          lhs = std::move(rhs);
+        }
+      };
+      ct::visit(vis, *this, other);
+    } else {
+      reset();
+      move_data_from(std::move(other));
     }
     return *this;
   }
