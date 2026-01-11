@@ -120,7 +120,8 @@ struct overload_resolution_result<T, index, First, Rest...> : overload_resolutio
 
 template <typename T, std::size_t index, typename First>
 struct overload_resolution_result<T, index, First> {
-  static constexpr Index<index> foo(First);
+  static constexpr Index<index> foo(First)
+    requires (list_init_ok<T, First>);
 };
 
 template <typename T, typename VariantType>
