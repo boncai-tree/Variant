@@ -8,27 +8,20 @@
 namespace ct {
 
 template <typename... Types>
+  requires (sizeof...(Types) > 0)
 class Variant;
 
 template <typename T_>
-struct InPlaceType {
-  static constexpr InPlaceType instance() {
-    return InPlaceType();
-  }
-};
+struct InPlaceType {};
 
 template <std::size_t index>
-struct InPlaceIndex {
-  static constexpr InPlaceIndex instance() {
-    return InPlaceIndex();
-  }
-};
+struct InPlaceIndex {};
 
 template <std::size_t index>
-constexpr InPlaceIndex<index> in_place_index = InPlaceIndex<index>::instance();
+constexpr InPlaceIndex<index> in_place_index = InPlaceIndex<index>();
 
 template <typename T_>
-constexpr InPlaceType<T_> in_place_type = InPlaceType<T_>::instance();
+constexpr InPlaceType<T_> in_place_type = InPlaceType<T_>();
 
 inline constexpr std::size_t variant_npos = -1;
 
@@ -39,6 +32,27 @@ struct BadVariantAccess : std::exception {
 };
 
 namespace detail {
+template <typename T, typename Variant>
+struct index_of_unique_impl;
+
+template <typename T, typename... Ts>
+struct index_of_unique_impl<T, Variant<Ts...>> {
+  static constexpr std::size_t get_index() {
+    constexpr std::size_t N = sizeof...(Ts);
+    constexpr std::array<bool, N> matches = {std::is_same_v<T, Ts>...};
+    for (std::size_t i = 0; i < N; i++) {
+      if (matches[i]) {
+        return i;
+      }
+    }
+    return variant_npos;
+  }
+
+  static constexpr std::size_t value = get_index();
+};
+
+template <typename T, typename VariantType>
+inline constexpr std::size_t index_of_unique = index_of_unique_impl<T, VariantType>::value;
 
 template <typename... Ts_>
 struct first_impl;
@@ -48,70 +62,75 @@ struct first_impl<First, Rest...> {
   using type = First;
 };
 
+template <typename VariantType>
+struct variant_size_impl;
+
+template <typename... Ts>
+struct variant_size_impl<Variant<Ts...>> {
+  static constexpr std::size_t value = sizeof...(Ts);
+};
+
+template <std::size_t index, typename VariantType>
+struct variant_alternative_impl;
+
+template <typename First, typename... Rest>
+struct variant_alternative_impl<0, Variant<First, Rest...>> {
+  using type = First;
+};
+
+template <std::size_t index, typename First, typename... Rest>
+struct variant_alternative_impl<index, Variant<First, Rest...>> {
+  using type = typename variant_alternative_impl<index - 1, Variant<Rest...>>::type;
+};
+
+template <std::size_t index, typename... Ts>
+struct variant_alternative_impl<index, const Variant<Ts...>> {
+  using type = const typename variant_alternative_impl<index, Variant<Ts...>>::type;
+};
+
 template <typename... Ts_>
 using First = typename first_impl<Ts_...>::type;
 
-template <typename T, typename List>
+template <typename Ti>
+struct array {
+  Ti x[1];
+};
+
+template <typename From, typename To>
+concept list_init_ok = requires { array<To>{std::declval<From>()}; };
+
+template <typename T, typename... Ts>
+concept converting_constructor_initializible = (list_init_ok<T, Ts> || ...);
+
+template <std::size_t index>
+struct Index {
+  static constexpr std::size_t value = index;
+};
+
+template <typename T, std::size_t index, typename... Ts>
+struct overload_resolution_result;
+
+template <typename T, std::size_t index, typename First, typename... Rest>
+struct overload_resolution_result<T, index, First, Rest...> : overload_resolution_result<T, index + 1, Rest...> {
+  using overload_resolution_result<T, index + 1, Rest...>::foo;
+
+  static constexpr Index<index> foo(First)
+    requires (list_init_ok<T, First>);
+};
+
+template <typename T, std::size_t index, typename First>
+struct overload_resolution_result<T, index, First> {
+  static constexpr Index<index> foo(First);
+};
+
+template <typename T, typename VariantType>
 struct converting_constructor_chosen;
 
-template <typename T, template <typename...> typename List, typename... Ts>
-struct converting_constructor_chosen<T, List<Ts...>> {
-  template <typename Ti>
-  struct list_init_ok {
-    struct array {
-      Ti x[1];
-    };
-
-    template <typename X, typename = decltype(array{{std::declval<X>()}})>
-    static std::true_type test(int);
-
-    template <typename>
-    static std::false_type test(...);
-
-    static constexpr bool value = decltype(test<T>(0))::value;
-  };
-
-  template <typename Ti, bool fits = list_init_ok<Ti>::value>
-  struct Foo;
-
-  template <typename Ti>
-  struct Foo<Ti, true> {
-    static Ti& foo(Ti);
-  };
-
-  template <typename Ti>
-  struct Foo<Ti, false> {
-    static Ti& foo(Ti) = delete;
-  };
-
-  template <typename Ti, typename = void>
-  struct matches_for {
-    static constexpr bool value = false;
-  };
-
-  template <typename Ti>
-  struct matches_for<Ti, std::void_t<std::remove_reference_t<decltype(Foo<Ti>::foo(std::declval<T>()))>>> {
-    static constexpr bool value = true;
-  };
-
-  template <typename... Ts_>
-  struct matching_type;
-
-  template <typename First, typename... Rest>
-  struct matching_type<First, Rest...> {
-    using type = std::conditional_t<
-        matches_for<std::remove_cvref_t<First>>::value,
-        std::remove_cvref_t<First>,
-        typename matching_type<Rest...>::type>;
-  };
-
-  template <typename T_>
-  struct matching_type<T_> {
-    using type = T_;
-  };
-
-  using type = typename matching_type<Ts...>::type;
-  static constexpr bool value = (matches_for<Ts>::value + ...) == 1;
+template <typename T, typename... Ts>
+  requires (converting_constructor_initializible<T, Ts...>)
+struct converting_constructor_chosen<T, Variant<Ts...>> {
+  static constexpr std::size_t index = decltype(overload_resolution_result<T, 0, Ts...>::foo(std::declval<T>()))::value;
+  using type = typename variant_alternative_impl<index, Variant<Ts...>>::type;
 };
 
 template <typename... Ts>
@@ -120,79 +139,16 @@ constexpr Variant<Ts...> derived_as_variant_impl(const Variant<Ts...>&);
 template <typename DerivedType>
 using cast_to_variant_t = decltype(derived_as_variant_impl(std::declval<DerivedType>()));
 
-template <typename DerivedType>
-struct variant_size_impl {
-  static constexpr std::size_t value = variant_size_impl<cast_to_variant_t<std::remove_cvref_t<DerivedType>>>::value;
-};
-
-template <template <typename...> typename List, typename... Ts>
-struct variant_size_impl<List<Ts...>> {
-  static constexpr std::size_t value = sizeof...(Ts);
-};
-
-template <std::size_t index, typename VariantType>
-struct variant_alternative_impl;
-
-template <template <typename...> typename List, typename First, typename... Rest>
-struct variant_alternative_impl<0, List<First, Rest...>> {
-  using type = First;
-};
-
-template <template <typename...> typename List, std::size_t index, typename First, typename... Rest>
-struct variant_alternative_impl<index, List<First, Rest...>> {
-  using type = typename variant_alternative_impl<index - 1, Variant<Rest...>>::type;
-};
-
-template <template <typename...> typename List, std::size_t index, typename... Ts>
-struct variant_alternative_impl<index, const List<Ts...>> {
-  using type = const typename variant_alternative_impl<index, Variant<Ts...>>::type;
-};
-
-template <typename T, typename List>
-struct index_of_unique_impl;
-
-template <typename T, template <typename...> typename List, typename... Ts>
-struct index_of_unique_impl<T, List<Ts...>> {
-  static constexpr std::size_t compute() {
-    std::size_t index = 0;
-    auto check = [&index](bool match) -> bool {
-      if (match) {
-        return true;
-      }
-      ++index;
-      return false;
-    };
-    (check(std::is_same_v<T, Ts>) || ...);
-    return index == sizeof...(Ts) ? variant_npos : index;
-  }
-
-  static constexpr std::size_t value = compute();
-};
-
-template <typename T, typename List>
-inline constexpr std::size_t index_of_unique = index_of_unique_impl<T, List>::value;
-
-template <typename T, typename List>
-struct count_entry_impl;
-
-template <typename T, template <typename...> typename List, typename... Ts>
-struct count_entry_impl<T, List<Ts...>> {
-  static constexpr std::size_t value = (std::is_same_v<T, Ts> + ...);
-};
-
-template <typename T, typename List>
-static constexpr std::size_t count_entry = count_entry_impl<T, List>::value;
-
-template <typename T_, typename List>
+template <typename T_, typename VarianType>
 struct contains_impl;
 
-template <typename T_, template <typename...> typename List, typename... Ts_>
-struct contains_impl<T_, List<Ts_...>> {
-  static constexpr bool value = index_of_unique<T_, List<Ts_...>> != variant_npos;
+template <typename T_, typename... Ts_>
+struct contains_impl<T_, Variant<Ts_...>> {
+  static constexpr bool value = index_of_unique<T_, Variant<Ts_...>> != variant_npos;
 };
 
-template <typename T_, typename List>
-inline constexpr bool contains = contains_impl<T_, List>::value;
+template <typename T_, typename VariantType>
+inline constexpr bool contains = contains_impl<T_, VariantType>::value;
 
 template <template <typename> typename Trait, typename... Types>
 constexpr bool all_is = (Trait<Types>::value && ...);
@@ -241,11 +197,7 @@ struct Storage<First, Rest...> {
   template <std::size_t index, typename... Args>
   constexpr Storage(InPlaceIndex<index> /* unused */, Args&&... args)
       : Storage() {
-    if constexpr (index == 0) {
-      std::construct_at(std::addressof(first), std::forward<Args>(args)...);
-    } else {
-      std::construct_at(std::addressof(rest), InPlaceIndex<index - 1>(), std::forward<Args>(args)...);
-    }
+    construct_at_by_index<index>(std::forward<Args>(args)...);
   }
 
   constexpr Storage(const Storage& other)
@@ -274,15 +226,13 @@ struct Storage<First, Rest...> {
     )
   {}
 
-  constexpr ~Storage()
-    requires (someone_is_not<std::is_destructible, First, Rest...>)
-  = delete;
-
   constexpr void destroy(std::size_t index) {
     if (index == 0) {
       first.~StoredType();
     } else {
-      rest.destroy(index - 1);
+      if constexpr (sizeof...(Rest) > 0) {
+        rest.destroy(index - 1);
+      }
     }
   }
 
@@ -306,7 +256,9 @@ struct Storage<First, Rest...> {
       std::construct_at(std::addressof(first), other.first);
     } else {
       std::construct_at(std::addressof(rest));
-      rest.copy(index - 1, other.rest);
+      if constexpr (sizeof...(Rest) > 0) {
+        rest.copy(index - 1, other.rest);
+      }
     }
   }
 
@@ -315,7 +267,9 @@ struct Storage<First, Rest...> {
       std::construct_at(std::addressof(first), std::move(other.first));
     } else {
       std::construct_at(std::addressof(rest));
-      rest.move(index - 1, std::move(other.rest));
+      if constexpr (sizeof...(Rest) > 0) {
+        rest.move(index - 1, std::move(other.rest));
+      }
     }
   }
 
@@ -326,21 +280,7 @@ struct Storage<First, Rest...> {
 };
 
 template <>
-struct Storage<> {
-  constexpr void copy(std::size_t /*index*/, const Storage& /*other*/) {}
-
-  constexpr void move(std::size_t /*index*/, const Storage& /*other*/) {}
-
-  constexpr void destroy(std::size_t /*index*/) {}
-
-  template <std::size_t index, typename... Args>
-  constexpr void construct_at_by_index(Args&&... /*args*/) {}
-
-  template <std::size_t index, typename... Args>
-  constexpr Storage(InPlaceIndex<index> /*unused*/, Args&&...) {}
-
-  constexpr Storage() = default;
-};
+struct Storage<> {};
 
 template <std::size_t index, typename Res>
 constexpr Res get_if_impl(auto* variant) {
@@ -367,12 +307,10 @@ constexpr std::size_t variant_size = detail::variant_size_impl<std::remove_cvref
 template <std::size_t index, typename VariantType>
 using variant_alternative = typename detail::variant_alternative_impl<index, VariantType>::type;
 
+namespace detail {
 template <std::size_t Value, std::size_t... Sizes>
-struct encode_impl;
-
-template <std::size_t Value, std::size_t FirstSize>
-struct encode_impl<Value, FirstSize> {
-  using type = std::index_sequence<Value % FirstSize>;
+struct encode_impl {
+  using type = std::index_sequence<>;
 };
 
 template <std::size_t Value, std::size_t FirstSize, std::size_t... RestSizes>
@@ -383,19 +321,21 @@ struct encode_impl<Value, FirstSize, RestSizes...> {
   using rest_encode = typename encode_impl<remainder, RestSizes...>::type;
 
   template <std::size_t... Is>
-  static constexpr std::index_sequence<first_index, Is...> concat(std::index_sequence<Is...>) {
+  static constexpr std::index_sequence<first_index, Is...> append_first(std::index_sequence<Is...>) {
     return {};
   }
 
-  using type = decltype(concat(rest_encode{}));
+  using type = decltype(append_first(rest_encode{}));
 };
 
 template <std::size_t Value, std::size_t... Sizes>
 using encode = typename encode_impl<Value, Sizes...>::type;
 
-template <typename R, std::size_t TotalSize, typename Visitor, typename... Variants>
+template <typename R, typename Visitor, typename... Variants>
 struct compile_time_for {
   using F = R (*)(Visitor, Variants...);
+
+  static constexpr std::size_t TotalSize = (variant_size<cast_to_variant_t<Variants>> * ...);
 
   template <typename ISeq>
   struct helper;
@@ -413,27 +353,28 @@ struct compile_time_for {
     };
 
     static constexpr std::array<F, TotalSize> table() {
-      return {&function<encode<I, variant_size<Variants>...>>::call...};
+      return {&function<encode<I, variant_size<cast_to_variant_t<Variants>>...>>::call...};
     }
   };
 };
 
 template <typename Res, typename Visitor, typename... Variants>
 constexpr auto make_visit_table() {
-  constexpr std::size_t total = (variant_size<Variants> * ...);
-  return compile_time_for<Res, total, Visitor, Variants...>::template helper<std::make_index_sequence<total>>::table();
+  constexpr std::size_t total = (variant_size<cast_to_variant_t<Variants>> * ...);
+  return compile_time_for<Res, Visitor, Variants...>::template helper<std::make_index_sequence<total>>::table();
 }
+} // namespace detail
 
 template <typename Res, typename Visitor, typename... Variants>
 constexpr Res visit(Visitor&& vis, Variants&&... vars) {
   if ((vars.valueless_by_exception() || ...)) {
     throw ct::BadVariantAccess();
   }
-  static constexpr auto table = make_visit_table<Res, Visitor&&, Variants&&...>();
+  static constexpr auto table = detail::make_visit_table<Res, Visitor&&, Variants&&...>();
   std::size_t index = 0;
   std::size_t multiplier = 1;
-  std::size_t sizes[] = {variant_size<Variants>...};
-  std::size_t var_indices[sizeof...(Variants)] = {vars.index()...};
+  std::array<std::size_t, sizeof...(Variants)> sizes = {variant_size<detail::cast_to_variant_t<Variants>>...};
+  std::array<std::size_t, sizeof...(Variants)> var_indices = {vars.index()...};
   for (std::size_t i = 0; i < sizeof...(Variants); ++i) {
     index += var_indices[i] * multiplier;
     multiplier *= sizes[i];
@@ -443,7 +384,7 @@ constexpr Res visit(Visitor&& vis, Variants&&... vars) {
 
 template <typename Visitor, typename... Variants>
 constexpr decltype(auto) visit(Visitor&& vis, Variants&&... vars) {
-  using Res = decltype(std::declval<Visitor&&>()(get<0>(std::declval<Variants>())...));
+  using Res = std::invoke_result_t<Visitor&&, decltype(get<0>(std::declval<Variants&&>()))...>;
   return ct::visit<Res>(std::forward<Visitor>(vis), std::forward<Variants>(vars)...);
 }
 
@@ -493,18 +434,15 @@ constexpr Res&& get(Variant<Ts...>&& variant) {
 }
 
 template <typename... Ts>
+  requires (sizeof...(Ts) > 0)
 class Variant {
-  static_assert(sizeof...(Ts) > 0);
   using Storage = detail::Storage<Ts...>;
   using First = detail::First<Ts...>;
 
 public:
   constexpr Variant() noexcept(std::is_nothrow_default_constructible_v<First>)
     requires (std::is_default_constructible_v<First>)
-      : index_(0)
-      , storage() {
-    std::construct_at(std::addressof(storage.first));
-  }
+      : Variant(InPlaceIndex<0>()) {}
 
   constexpr Variant(const Variant& other)
     requires (detail::all_is<std::is_trivially_copy_constructible, Ts...>)
@@ -617,63 +555,25 @@ public:
   = delete;
 
   template <typename U>
-  constexpr Variant(U&& value) noexcept(noexcept(std::is_nothrow_constructible_v<std::remove_cvref_t<U>, U&&>))
-    requires (sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<U>, Variant> &&
-              (detail::count_entry<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>> == 1))
-      : index_(detail::index_of_unique<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>>)
-      , storage() {
-    storage.template construct_at_by_index<
-        detail::index_of_unique<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>>>(std::forward<U>(value));
-  }
-
-  template <typename U>
   constexpr Variant(
       U&& value
   ) noexcept(std::is_nothrow_constructible_v<typename detail::converting_constructor_chosen<U&&, Variant>::type, U&&>)
-    requires (sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<U>, Variant> &&
-              !(detail::count_entry<std::remove_cvref_t<U>, Variant<std::remove_cvref_t<Ts>...>> == 1) &&
-              detail::converting_constructor_chosen<U &&, Variant>::value)
-      : index_(detail::index_of_unique<typename detail::converting_constructor_chosen<U&&, Variant>::type, Variant>)
+    requires (!std::is_same_v<std::remove_cvref_t<U>, Variant> &&
+              detail::converting_constructor_initializible<U &&, Ts...>)
+      : index_(detail::converting_constructor_chosen<U&&, Variant>::index)
       , storage() {
-    storage.template construct_at_by_index<
-        detail::index_of_unique<typename detail::converting_constructor_chosen<U&&, Variant>::type, Variant>>(
+    storage.template construct_at_by_index<detail::converting_constructor_chosen<U&&, Variant>::index>(
         std::forward<U>(value)
     );
   }
 
   template <typename T>
   constexpr Variant& operator=(T&& value) noexcept(
-      std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&> &&
-      std::is_nothrow_assignable_v<std::remove_cvref_t<T>, T&&>
-  )
-    requires (
-        sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<T>, Variant> &&
-        (detail::count_entry<std::remove_cvref_t<T>, Variant<std::remove_cvref_t<Ts>...>> == 1)
-    )
-  {
-    constexpr std::size_t ind = detail::index_of_unique<std::remove_cvref_t<T>, Variant>;
-    if (index() == ind) {
-      ct::get<ind>(*this) = std::forward<T>(value);
-    } else {
-      if constexpr (std::is_nothrow_constructible_v<std::remove_cvref_t<T>, T&&> ||
-                    !std::is_nothrow_move_constructible_v<std::remove_cvref_t<T>>) {
-        emplace<ind>(std::forward<T>(value));
-      } else {
-        emplace<ind>(std::remove_cvref_t<T>(std::forward<T>(value)));
-      }
-    }
-    return *this;
-  }
-
-  template <typename T>
-  constexpr Variant& operator=(T&& value) noexcept(
-      std::is_nothrow_constructible_v<typename detail::converting_constructor_chosen<T&&, Variant>::type, T&&> &&
+      noexcept(Variant(std::forward<T>(value))) &&
       std::is_nothrow_assignable_v<typename detail::converting_constructor_chosen<T&&, Variant>::type, T&&>
   )
     requires (
-        sizeof...(Ts) > 0 && !std::is_same_v<std::remove_cvref_t<T>, Variant> &&
-        !(detail::count_entry<std::remove_cvref_t<T>, Variant<std::remove_cvref_t<Ts>...>> == 1) &&
-        detail::converting_constructor_chosen<T &&, Variant>::value
+        !std::is_same_v<std::remove_cvref_t<T>, Variant> && detail::converting_constructor_initializible<T, Ts...>
     )
   {
     using chosen_type = typename detail::converting_constructor_chosen<T&&, Variant>::type;
@@ -702,10 +602,6 @@ public:
   {
     reset();
   }
-
-  constexpr ~Variant()
-    requires (detail::someone_is_not<std::is_destructible, Ts...>)
-  = delete;
 
   template <typename T_, typename... Args>
   constexpr Variant(InPlaceType<T_> /* unused */, Args&&... types)
@@ -823,142 +719,107 @@ constexpr T* get_if(Variant<Ts...>* variant) noexcept {
   return get_if<detail::index_of_unique<T, Variant<Ts...>>>(variant);
 }
 
-template <typename... Ts>
-constexpr bool operator<(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
+namespace detail {
+template <typename Result = bool, typename... Ts, typename Comparator>
+constexpr Result custom_compare(
+    Comparator compare,
+    const Variant<Ts...>& lhs,
+    const Variant<Ts...>& rhs,
+    Result f1,
+    Result f2,
+    Result f3
+) {
   if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
+    return f1;
   } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return true;
+    return f2;
   } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
+    return f3;
   }
   if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
+    auto visitor = [compare, f1]<typename T, typename U>(const T& lhs, const U& rhs) -> Result {
       if constexpr (std::is_same_v<T, U>) {
-        return lhs < rhs;
+        return compare(lhs, rhs);
       }
-      return false;
+      return f1;
     };
     return ct::visit(visitor, lhs, rhs);
   } else {
-    return lhs.index() < rhs.index();
+    return compare(lhs.index(), rhs.index());
   }
+}
+} // namespace detail
+
+template <typename... Ts>
+constexpr bool operator<(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs < rhs; },
+      lhs,
+      rhs,
+      false,
+      true,
+      false
+  );
 }
 
 template <typename... Ts>
 constexpr bool operator>(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return false;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return true;
-  }
-  if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
-      if constexpr (std::is_same_v<T, U>) {
-        return lhs > rhs;
-      }
-      return false;
-    };
-    return ct::visit(visitor, lhs, rhs);
-  } else {
-    return lhs.index() > rhs.index();
-  }
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs > rhs; },
+      lhs,
+      rhs,
+      false,
+      false,
+      true
+  );
 }
 
 template <typename... Ts>
 constexpr bool operator==(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return true;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return false;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
-  }
-  if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
-      if constexpr (std::is_same_v<T, U>) {
-        return lhs == rhs;
-      }
-      return false;
-    };
-    return ct::visit(visitor, lhs, rhs);
-  } else {
-    return false;
-  }
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs == rhs; },
+      lhs,
+      rhs,
+      true,
+      false,
+      false
+  );
 }
 
 template <typename... Ts>
 constexpr bool operator!=(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return true;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
-  }
-  if (lhs.index() == rhs.index()) {
-    if (lhs.valueless_by_exception()) {
-      return false;
-    } else {
-      auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
-        if constexpr (std::is_same_v<T, U>) {
-          return lhs != rhs;
-        }
-        return true;
-      };
-      return ct::visit(visitor, lhs, rhs);
-    }
-  } else {
-    return true;
-  }
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs != rhs; },
+      lhs,
+      rhs,
+      false,
+      true,
+      false
+  );
 }
 
 template <typename... Ts>
 constexpr bool operator<=(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return true;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return true;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return false;
-  }
-  if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
-      if constexpr (std::is_same_v<T, U>) {
-        return lhs <= rhs;
-      }
-      return false;
-    };
-    return ct::visit(visitor, lhs, rhs);
-
-  } else {
-    return lhs.index() <= rhs.index();
-  }
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs <= rhs; },
+      lhs,
+      rhs,
+      true,
+      true,
+      false
+  );
 }
 
 template <typename... Ts>
 constexpr bool operator>=(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs) {
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return true;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return false;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return true;
-  }
-  if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) -> bool {
-      if constexpr (std::is_same_v<T, U>) {
-        return lhs >= rhs;
-      }
-      return false;
-    };
-    return ct::visit(visitor, lhs, rhs);
-
-  } else {
-    return lhs.index() >= rhs.index();
-  }
+  return detail::custom_compare(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs >= rhs; },
+      lhs,
+      rhs,
+      true,
+      false,
+      true
+  );
 }
 
 template <typename... Ts>
@@ -967,25 +828,14 @@ operator<=>(const Variant<Ts...>& lhs, const Variant<Ts...>& rhs)
   requires ((std::three_way_comparable<Ts>) && ...)
 {
   using ordering_category = std::common_comparison_category_t<std::compare_three_way_result_t<Ts>...>;
-  if (lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return ordering_category::equivalent;
-  } else if (lhs.valueless_by_exception() && !rhs.valueless_by_exception()) {
-    return ordering_category::less;
-  } else if (!lhs.valueless_by_exception() && rhs.valueless_by_exception()) {
-    return ordering_category::greater;
-  }
-  if (lhs.index() == rhs.index()) {
-    auto visitor = []<typename T, typename U>(const T& lhs, const U& rhs) {
-      if constexpr (std::is_same_v<T, U>) {
-        return lhs <=> rhs;
-      } else {
-        return ordering_category::equivalent;
-      }
-    };
-    return ct::visit<ordering_category>(visitor, lhs, rhs);
-  } else {
-    return lhs.index() <=> rhs.index();
-  }
+  return detail::custom_compare<ordering_category>(
+      []<typename T>(const T& lhs, const T& rhs) { return lhs <=> rhs; },
+      lhs,
+      rhs,
+      ordering_category::equivalent,
+      ordering_category::less,
+      ordering_category::greater
+  );
 }
 
 } // namespace ct
