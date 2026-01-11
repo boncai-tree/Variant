@@ -333,28 +333,28 @@ template <std::size_t Value, std::size_t... Sizes>
 using encode = typename encode_impl<Value, Sizes...>::type;
 
 template <typename R, typename Visitor, typename... Variants>
-struct compile_time_for {
+struct CompileTimeFor {
   using F = R (*)(Visitor, Variants...);
 
-  static constexpr std::size_t TotalSize = (variant_size<cast_to_variant_t<Variants>> * ...);
+  static constexpr std::size_t total_size = (variant_size<cast_to_variant_t<Variants>> * ...);
 
   template <typename ISeq>
-  struct helper;
+  struct Helper;
 
   template <std::size_t... I>
-  struct helper<std::index_sequence<I...>> {
+  struct Helper<std::index_sequence<I...>> {
     template <typename Seq>
-    struct function;
+    struct Function;
 
     template <std::size_t... code>
-    struct function<std::index_sequence<code...>> {
+    struct Function<std::index_sequence<code...>> {
       static constexpr R call(Visitor vis, Variants... vars) {
         return std::forward<Visitor>(vis)(get<code>(std::forward<Variants>(vars))...);
       }
     };
 
-    static constexpr std::array<F, TotalSize> table() {
-      return {&function<encode<I, variant_size<cast_to_variant_t<Variants>>...>>::call...};
+    static constexpr std::array<F, total_size> table() {
+      return {&Function<encode<I, variant_size<cast_to_variant_t<Variants>>...>>::call...};
     }
   };
 };
@@ -362,7 +362,7 @@ struct compile_time_for {
 template <typename Res, typename Visitor, typename... Variants>
 constexpr auto make_visit_table() {
   constexpr std::size_t total = (variant_size<cast_to_variant_t<Variants>> * ...);
-  return compile_time_for<Res, Visitor, Variants...>::template helper<std::make_index_sequence<total>>::table();
+  return CompileTimeFor<Res, Visitor, Variants...>::template Helper<std::make_index_sequence<total>>::table();
 }
 } // namespace detail
 
